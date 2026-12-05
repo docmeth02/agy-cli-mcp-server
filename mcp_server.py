@@ -49,7 +49,6 @@ from modules.utils.cli_utils import (
     get_available_agents,
     model_selection_value,
     model_accepted_values,
-    resolve_readonly_enforcement,
     resolve_task_model,
     run_readonly_slash_command,
     validate_model,
@@ -252,29 +251,28 @@ async def gemini_prompt(
 
     Args:
         prompt: The prompt to send to Antigravity CLI
-        model: Model to use (slug or display name, e.g. "gemini-3.8-flash-high"
-               or "Gemini 3.8 Flash (High)"). Defaults to agy's default.
+        model: Model to use (slug or display name, e.g. "gemini-4-hydrogen-high"
+               or "Gemini 4 Hydrogen (High)"). Defaults to agy's default.
                See gemini_models() for the full list.
         agent: Custom agent to use (agy >= 1.1.1). See gemini_agents() for
                available agents. Omit to use the default agent.
         sandbox: Whether to run in sandbox mode
         debug: Whether to enable debug output (ignored for agy)
-        readonly: When True, the AI only responds with text and does not
-                  create, modify, or delete any files. Use for brainstorming,
-                  analysis, opinions, and planning tasks. On agy >= 1.5.3 this
-                  is enforced by running agy in plan mode, which holds back
-                  writes; on older agy it is only an instruction in the
-                  prompt. The response's `readonly_enforcement` field says
-                  which applied ("plan_mode" or "prompt_only").
+        readonly: When True, the prompt instructs the AI to only respond with
+                  text and not create, modify, or delete any files. Use for
+                  brainstorming, analysis, opinions, and planning tasks. This
+                  is an instruction, NOT an enforced guarantee: the response
+                  reports `readonly_enforcement: "prompt_only"`. (agy's plan
+                  mode was tried as a guard and let file writes through.)
         project: Project ID or name for session isolation (agy >= 1.0.12;
                names accepted since agy 1.1.18).
         effort: Reasoning effort — "low", "medium", "high" (agy >= 1.1.10),
-               "xhigh" (agy >= 1.5.3) or "max" (agy >= 1.2.11). No current
-               model offers xhigh or max; Gemini 3.8 Flash offers low, medium
-               and high. Use it with a base model slug such as
-               "gemini-3.8-flash" (since agy 1.3.4 a base slug without effort
+               "xhigh" (agy >= 1.5.3) or "max" (agy >= 1.2.11). Gemini 4
+               Hydrogen offers low, medium, high and xhigh; no current model
+               offers max. Use it with a base model slug such as
+               "gemini-4-hydrogen" (since agy 1.3.4 a base slug without effort
                runs at the model's default tier). Tiered slugs (e.g.
-               "gemini-3.8-flash-high") already pin one; a different effort on
+               "gemini-4-hydrogen-high") already pin one; a different effort on
                top is rejected by agy. Claude and GPT-OSS models do not accept
                effort at all.
         interpret_slash_commands: When False (default) the prompt is sent to the
@@ -292,7 +290,7 @@ async def gemini_prompt(
     Examples:
         gemini_prompt(prompt="Explain quantum computing")
         gemini_prompt(prompt="Analyze @src/auth.py", readonly=True)
-        gemini_prompt(prompt="Complex analysis", model="gemini-3.8-flash-high")
+        gemini_prompt(prompt="Complex analysis", model="gemini-4-hydrogen-high")
     """
     if readonly:
         prompt = (
@@ -323,21 +321,21 @@ async def gemini_prompt(
         project=project,
         interpret_slash_commands=interpret_slash_commands,
         effort=effective_effort,
-        readonly=readonly,
     )
 
     try:
-        # Deliberately mutating=True even when readonly=True. On agy >= 1.5.3
-        # readonly runs in `--mode plan`, which held back every write in the
-        # measurements (file and shell, inside and outside the workspace). But
-        # that rests on one version's behaviour, and on older agy readonly is
-        # only the preamble above. Treating either as a guarantee strong enough
-        # to re-run a whole agent turn is what the --sandbox lesson warns
+        # Deliberately mutating=True even when readonly=True: `readonly` only
+        # prepends a preamble asking the model not to write, and nothing at the
+        # agy level enforces it. --dangerously-skip-permissions and --mode
+        # accept-edits are still passed. `--mode plan` is no guard either: it
+        # only asks the model to plan, and on agy 1.5.25 a file write went
+        # through it (see the note above _build_cli_args). Treating a prompt
+        # instruction as a safety boundary is what the --sandbox lesson warns
         # against. The work_done check in execute_cli_with_retry still allows a
         # retry when agy provably did nothing.
         result = await execute_cli_with_retry(args, mutating=True)
         if readonly:
-            result["readonly_enforcement"] = resolve_readonly_enforcement(cleaned_prompt)
+            result["readonly_enforcement"] = "prompt_only"
         result = add_model_metadata(result, model_note)
         result = add_model_metadata(
             result, await validate_model(effective_model, effective_effort)
@@ -385,8 +383,8 @@ async def gemini_models() -> str:
             "status": "success",
             "models": [],
             "note": "Could not fetch models list. Try a slug like "
-                    "'gemini-3.8-flash-high' or a display name like "
-                    "'Gemini 3.8 Flash (High)'. Run `agy models` for the live list."
+                    "'gemini-4-hydrogen-high' or a display name like "
+                    "'Gemini 4 Hydrogen (High)'. Run `agy models` for the live list."
         }, indent=2)
 
     categorized = []
@@ -409,15 +407,16 @@ async def gemini_models() -> str:
         "models": categorized,
         "guidance": (
             "Pass the exact `model` value from the list above. Both the slug "
-            "(e.g. 'gemini-3.8-flash-high') and the display name (e.g. "
-            "'Gemini 3.8 Flash (High)') are accepted, but slugs are stable across "
+            "(e.g. 'gemini-4-hydrogen-high') and the display name (e.g. "
+            "'Gemini 4 Hydrogen (High)') are accepted, but slugs are stable across "
             "agy releases and are preferred. Short names (pro/flash/claude) were "
-            "dropped in agy 1.1.4 and will hard-fail. Gemini 3.8 Flash offers "
-            "High, Medium and Low. A base slug without the tier (e.g. "
-            "'gemini-3.8-flash') is also accepted: with `effort` (gemini_prompt "
+            "dropped in agy 1.1.4 and will hard-fail. Gemini 4 Hydrogen offers "
+            "Low, Medium, High and XHigh. A base slug without the tier (e.g. "
+            "'gemini-4-hydrogen') is also accepted: with `effort` (gemini_prompt "
             "and gemini_sandbox only) it runs at that tier, and without it, since "
             "agy 1.3.4, at the model's default tier. The roster changes between "
-            "agy releases (1.5.3 removed Gemini 3.1 Pro), so pick from the live "
+            "agy releases (1.5.3 removed Gemini 3.1 Pro, and by 1.5.25 only Gemini 4 "
+            "Hydrogen was left), so pick from the live "
             "list above rather than from memory."
         ),
         "task_defaults": {
@@ -537,7 +536,7 @@ async def gemini_sandbox(
 
     Args:
         prompt: The prompt to execute in sandbox mode
-        model: Model to use (slug or display name, e.g. "gemini-3.8-flash-high").
+        model: Model to use (slug or display name, e.g. "gemini-4-hydrogen-high").
                Defaults to agy's default. See gemini_models().
         agent: Custom agent to use (agy >= 1.1.1). See gemini_agents().
         project: Project ID or name for session isolation (agy >= 1.0.12;
@@ -546,12 +545,12 @@ async def gemini_sandbox(
                   verbatim, even if it begins with "/". Set True to let agy
                   expand its own slash commands and skills (agy >= 1.1.9).
         effort: Reasoning effort — "low", "medium", "high" (agy >= 1.1.10),
-               "xhigh" (agy >= 1.5.3) or "max" (agy >= 1.2.11). No current
-               model offers xhigh or max; Gemini 3.8 Flash offers low, medium
-               and high. Use it with a base model slug such as
-               "gemini-3.8-flash" (since agy 1.3.4 a base slug without effort
+               "xhigh" (agy >= 1.5.3) or "max" (agy >= 1.2.11). Gemini 4
+               Hydrogen offers low, medium, high and xhigh; no current model
+               offers max. Use it with a base model slug such as
+               "gemini-4-hydrogen" (since agy 1.3.4 a base slug without effort
                runs at the model's default tier). Tiered slugs (e.g.
-               "gemini-3.8-flash-high") already pin one; a different effort on
+               "gemini-4-hydrogen-high") already pin one; a different effort on
                top is rejected by agy. Claude and GPT-OSS models do not accept
                effort at all.
 
@@ -849,7 +848,7 @@ async def gemini_summarize(
     Args:
         content: Content to summarize (supports @filename syntax)
         focus: Optional focus area (e.g., "architecture and design patterns")
-        model: Model to use (slug or display name, e.g. "gemini-3.8-flash-high").
+        model: Model to use (slug or display name, e.g. "gemini-4-hydrogen-high").
                Defaults to agy's default.
 
     Returns:
@@ -903,7 +902,7 @@ async def gemini_summarize_files(
     Args:
         files: Files to summarize using @filename syntax (e.g., "@src/ @docs/")
         focus: Optional focus area for analysis
-        model: Model to use (slug or display name, e.g. "gemini-3.8-flash-high").
+        model: Model to use (slug or display name, e.g. "gemini-4-hydrogen-high").
                Defaults to agy's default.
 
     Returns:
@@ -958,8 +957,8 @@ async def gemini_eval_plan(
         plan: The plan, idea, or proposal to evaluate
         context: Optional context (e.g., "Node.js REST API with MongoDB")
         requirements: Optional requirements or constraints
-        model: Model to use (slug or display name, e.g. "gemini-3.8-flash-medium").
-               Defaults to "gemini-3.8-flash-high".
+        model: Model to use (slug or display name, e.g. "gemini-4-hydrogen-medium").
+               Defaults to "gemini-4-hydrogen-high".
 
     Returns:
         JSON string with evaluation results
@@ -1030,8 +1029,8 @@ async def gemini_review_code(
         purpose: Purpose of the review (e.g., "Security review")
         context: Additional context
         language: Programming language
-        model: Model to use (slug or display name, e.g. "gemini-3.8-flash-high").
-               Defaults to "gemini-3.8-flash-high".
+        model: Model to use (slug or display name, e.g. "gemini-4-hydrogen-high").
+               Defaults to "gemini-4-hydrogen-high".
 
     Returns:
         JSON string with review results
@@ -1102,8 +1101,8 @@ async def gemini_verify_solution(
         requirements: Original requirements
         test_criteria: Testing and performance criteria
         context: Deployment context
-        model: Model to use (slug or display name, e.g. "gemini-3.8-flash-high").
-               Defaults to "gemini-3.8-flash-high".
+        model: Model to use (slug or display name, e.g. "gemini-4-hydrogen-high").
+               Defaults to "gemini-4-hydrogen-high".
 
     Returns:
         JSON string with verification results
@@ -1257,7 +1256,7 @@ async def gemini_continue_conversation(
         conversation_id: A handle from gemini_start_conversation(), or an
                existing agy conversation id from gemini_list_conversations().
         prompt: The new prompt/message
-        model: Model to use (slug or display name, e.g. "gemini-3.8-flash-high").
+        model: Model to use (slug or display name, e.g. "gemini-4-hydrogen-high").
                Defaults to agy's default; the model is not carried over from
                earlier turns of the conversation.
         project: Project ID or name for session isolation (agy >= 1.0.12;
@@ -1432,8 +1431,8 @@ async def gemini_code_review(
         focus_areas: Comma-separated focus areas (security,performance,quality,best_practices)
         severity_threshold: Minimum severity to report (info, warning, error, critical)
         output_format: Output format (structured, markdown, json)
-        model: Model to use (slug or display name, e.g. "gemini-3.8-flash-high").
-               Defaults to "gemini-3.8-flash-high".
+        model: Model to use (slug or display name, e.g. "gemini-4-hydrogen-high").
+               Defaults to "gemini-4-hydrogen-high".
 
     Returns:
         JSON with structured code review
@@ -1493,8 +1492,8 @@ async def gemini_extract_structured(
         strict_mode: True (default) enforces the schema upstream and returns
                `structured_output`. False uses prompt-only extraction, where the
                model is merely asked to follow the schema.
-        model: Model to use (slug or display name, e.g. "gemini-3.8-flash-high").
-               Defaults to "gemini-3.8-flash-high".
+        model: Model to use (slug or display name, e.g. "gemini-4-hydrogen-high").
+               Defaults to "gemini-4-hydrogen-high".
 
     Returns:
         JSON with `schema_validation` set to "enforced" or "prompt_only". When
@@ -1570,8 +1569,8 @@ async def gemini_git_diff_review(
         review_type: Review type (comprehensive, security_only, performance_only, quick)
         base_branch: Base branch for context
         commit_message: Associated commit message
-        model: Model to use (slug or display name, e.g. "gemini-3.8-flash-high").
-               Defaults to "gemini-3.8-flash-high".
+        model: Model to use (slug or display name, e.g. "gemini-4-hydrogen-high").
+               Defaults to "gemini-4-hydrogen-high".
 
     Returns:
         JSON with diff analysis
@@ -1634,8 +1633,8 @@ async def gemini_content_comparison(
         output_format: Output format (structured, matrix, summary, detailed, json)
         include_metrics: Include similarity scores and metrics
         focus_areas: Comma-separated focus areas
-        model: Model to use (slug or display name, e.g. "gemini-3.8-flash-high").
-               Defaults to "gemini-3.8-flash-high".
+        model: Model to use (slug or display name, e.g. "gemini-4-hydrogen-high").
+               Defaults to "gemini-4-hydrogen-high".
 
     Returns:
         JSON with comparison results
@@ -1705,7 +1704,7 @@ async def gemini_ai_collaboration(
         collaboration_mode: Mode (sequential, debate, validation)
         content: Content to analyze
         models: Comma-separated model list using slugs or display names
-               (e.g., "gemini-3.8-flash-high,claude-sonnet-4-6")
+               (e.g., "gemini-4-hydrogen-high,gemini-4-hydrogen-medium")
         context: Additional context
         conversation_id: Accepted for backward compatibility but NOT used;
                 the collaboration engine does not thread it through
@@ -1750,7 +1749,7 @@ async def gemini_ai_collaboration(
             focus=focus
         )
     except ImportError:
-        model_list = (models or "gemini-3.8-flash-medium").split(",")
+        model_list = (models or "gemini-4-hydrogen-medium").split(",")
         results = []
 
         for m in model_list:

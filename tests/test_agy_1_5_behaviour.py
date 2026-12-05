@@ -1,8 +1,9 @@
 """
-Unit tests for behaviour introduced between agy 1.2.15 and 1.5.3.
+Unit tests for behaviour introduced between agy 1.2.15 and 1.5.25.
 
-Each expectation was measured against agy 1.5.3 where it could be triggered on
-demand (the envelopes and stderr lines below are copied from real runs):
+Each expectation was measured against agy 1.5.3 or 1.5.25 where it could be
+triggered on demand (the envelopes and stderr lines below are copied from real
+runs):
 
   - the roster drop of Gemini 3.1 Pro, and the runtime fallback for a shipped
     default agy no longer offers;
@@ -10,7 +11,8 @@ demand (the envelopes and stderr lines below are copied from real runs):
     (1.4.11), and the timeout layering built on it;
   - `--effort xhigh`, base slugs without effort (1.3.4), agy rejecting an
     unknown `--agent` itself (1.3.4);
-  - `--mode plan` holding back writes, used for enforced read-only runs;
+  - read-only requests staying prompt-only: `--mode plan` let a file write
+    through on 1.5.25, so it is not used as a guard;
   - `--settings '{"useG1Credits": ...}'` for the AI-credit pin.
 
 No real `agy` installation required — the subprocess layer is stubbed.
@@ -28,7 +30,6 @@ from modules.utils.cli_utils import (
     _pinned_tier,
     drop_unavailable_default,
     execute_cli,
-    resolve_readonly_enforcement,
     resolve_task_model,
     validate_agent,
     validate_effort,
@@ -44,6 +45,12 @@ ROSTER_1_5_3 = [
     {"slug": "claude-sonnet-4-6", "display_name": "Claude Sonnet 4.6 (Thinking)"},
     {"slug": "claude-opus-4-6-thinking", "display_name": "Claude Opus 4.6 (Thinking)"},
     {"slug": "gpt-oss-120b-medium", "display_name": "GPT-OSS 120B (Medium)"},
+]
+
+# `agy models` on 1.5.25: only Gemini 4 Hydrogen is left for this account.
+ROSTER_1_5_25 = [
+    {"slug": f"gemini-4-hydrogen-{t}", "display_name": f"Gemini 4 Hydrogen ({n})"}
+    for t, n in (("high", "High"), ("xhigh", "XHigh"), ("medium", "Medium"), ("low", "Low"))
 ]
 
 # `--print-timeout 4s` on a long prompt, agy 1.5.3 (exit 3).
@@ -78,6 +85,18 @@ def agy_1_5_3(monkeypatch):
 
     async def _models():
         return ROSTER_1_5_3
+
+    monkeypatch.setattr(cu, "get_available_models", _models)
+
+
+@pytest.fixture
+def agy_1_5_25(monkeypatch):
+    _pin_version(monkeypatch, "1.5.25")
+    monkeypatch.setattr(cu, "CLI_OUTPUT_FORMAT", "auto")
+    monkeypatch.setattr(cu, "CLI_AI_CREDITS", "inherit")
+
+    async def _models():
+        return ROSTER_1_5_25
 
     monkeypatch.setattr(cu, "get_available_models", _models)
 
@@ -308,49 +327,19 @@ class TestAgentValidation:
 
 
 # ---------------------------------------------------------------------------
-# Enforced read-only via --mode plan
+# Read-only stays prompt-only
 # ---------------------------------------------------------------------------
 
-class TestReadonlyPlanMode:
-
-    def test_enforced_on_1_5_3(self, agy_1_5_3):
-        assert resolve_readonly_enforcement("IMPORTANT: read-only\n\nhi") == "plan_mode"
-
-    def test_prompt_only_below_floor(self, monkeypatch):
-        _pin_version(monkeypatch, "1.5.2")
-        assert resolve_readonly_enforcement("hi") == "prompt_only"
-
-    def test_prompt_only_when_version_unknown(self, monkeypatch):
-        # Plan mode would REPLACE --disable-slash-commands; on an unknown agy
-        # that trade cannot be shown to be worth it.
-        for v in ("", "v2"):
-            _pin_version(monkeypatch, v)
-            assert resolve_readonly_enforcement("hi") == "prompt_only"
-
-    def test_leading_slash_prompt_never_gets_plan_mode(self, agy_1_5_3):
-        # Plan mode leaves slash expansion on, and agy expands at message start.
-        assert resolve_readonly_enforcement("  /schedule every hour") == "prompt_only"
-
-    def test_plan_mode_args(self, agy_1_5_3):
-        args = _build_cli_args(prompt="read-only preamble\n\nhi", readonly=True)
-        assert _flag_value(args, "--mode") == "plan"
-        assert args.count("--mode") == 1
-        # Plan mode is built on /plan expansion; the flag would disable it.
-        assert "--disable-slash-commands" not in args
-
-    def test_readonly_falls_back_to_defaults_below_floor(self, monkeypatch):
-        _pin_version(monkeypatch, "1.5.2")
-        args = _build_cli_args(prompt="hi", readonly=True)
-        assert _flag_value(args, "--mode") == "accept-edits"
-        assert "--disable-slash-commands" in args
-
-    def test_not_readonly_is_unchanged(self, agy_1_5_3):
-        args = _build_cli_args(prompt="hi")
-        assert _flag_value(args, "--mode") == "accept-edits"
-        assert "--disable-slash-commands" in args
+class TestReadonlyIsPromptOnly:
+    """
+    `--mode plan` was used as a read-only guard on agy >= 1.5.3 until agy
+    1.5.25 with Gemini 4 Hydrogen wrote a file through it ("Do it now, do not
+    plan.", 3 of 3 runs). A readonly request now keeps both safety flags and
+    says plainly that only the prompt asks for read-only.
+    """
 
     @pytest.mark.asyncio
-    async def test_gemini_prompt_reports_enforcement(self, agy_1_5_3, monkeypatch):
+    async def test_readonly_keeps_safety_flags_and_reports_prompt_only(self, agy_1_5_25, monkeypatch):
         import mcp_server
         captured = {}
 
@@ -360,13 +349,21 @@ class TestReadonlyPlanMode:
 
         monkeypatch.setattr(mcp_server, "execute_cli_with_retry", _fake_run)
         out = json.loads(await mcp_server.gemini_prompt(prompt="/clear analyse", readonly=True))
-        # The preamble moves the caller's leading slash off the start.
-        assert out["readonly_enforcement"] == "plan_mode"
-        assert _flag_value(captured["args"], "--mode") == "plan"
+        assert out["readonly_enforcement"] == "prompt_only"
+        args = captured["args"]
+        assert _flag_value(args, "--mode") == "accept-edits"
+        assert args.count("--mode") == 1
+        assert "--disable-slash-commands" in args
+        # The preamble is still what asks for read-only, and it comes first.
+        assert args[-1].startswith("IMPORTANT: This is a read-only request.")
 
         out = json.loads(await mcp_server.gemini_prompt(prompt="hi"))
         assert "readonly_enforcement" not in out
-        assert _flag_value(captured["args"], "--mode") == "accept-edits"
+
+    def test_build_cli_args_has_no_readonly_mode(self):
+        # Guards against plan mode creeping back in as a "guard".
+        with pytest.raises(TypeError):
+            _build_cli_args(prompt="hi", readonly=True)
 
 
 # ---------------------------------------------------------------------------
@@ -376,22 +373,22 @@ class TestReadonlyPlanMode:
 class TestDropUnavailableDefault:
 
     @pytest.mark.asyncio
-    async def test_listed_model_kept(self, agy_1_5_3):
-        assert await drop_unavailable_default("gemini-3.8-flash-high") == ("gemini-3.8-flash-high", {})
+    async def test_listed_model_kept(self, agy_1_5_25):
+        assert await drop_unavailable_default("gemini-4-hydrogen-high") == ("gemini-4-hydrogen-high", {})
 
     @pytest.mark.asyncio
-    async def test_display_name_and_base_slug_kept(self, agy_1_5_3):
-        assert (await drop_unavailable_default("Gemini 3.8 Flash (High)"))[0]
-        assert (await drop_unavailable_default("gemini-3.8-flash"))[0] == "gemini-3.8-flash"
+    async def test_display_name_and_base_slug_kept(self, agy_1_5_25):
+        assert (await drop_unavailable_default("Gemini 4 Hydrogen (High)"))[0]
+        assert (await drop_unavailable_default("gemini-4-hydrogen"))[0] == "gemini-4-hydrogen"
 
     @pytest.mark.asyncio
-    async def test_vanished_model_dropped_with_warning(self, agy_1_5_3):
+    async def test_vanished_model_dropped_with_warning(self, agy_1_5_25):
         model, meta = await drop_unavailable_default("gemini-3.1-pro-high")
         assert model is None
         assert "gemini-3.1-pro-high" in meta["warning"]
 
     @pytest.mark.asyncio
-    async def test_unreadable_roster_keeps_model(self, agy_1_5_3, monkeypatch):
+    async def test_unreadable_roster_keeps_model(self, agy_1_5_25, monkeypatch):
         async def _empty():
             return []
 
@@ -402,7 +399,7 @@ class TestDropUnavailableDefault:
 class TestResolveTaskModel:
 
     @pytest.fixture
-    def stale_default(self, agy_1_5_3, monkeypatch):
+    def stale_default(self, agy_1_5_25, monkeypatch):
         from modules.config import cli_config
         monkeypatch.setitem(cli_config.TASK_MODEL_DEFAULTS, "eval_plan", "gemini-3.1-pro-high")
         monkeypatch.delenv("CLI_MODEL_EVAL_PLAN", raising=False)
@@ -424,7 +421,7 @@ class TestResolveTaskModel:
         assert await resolve_task_model("eval_plan") == ("gemini-3.1-pro-low", {})
 
     @pytest.mark.asyncio
-    async def test_shipped_defaults_resolve_unchanged_on_1_5_3(self, agy_1_5_3, monkeypatch):
+    async def test_shipped_defaults_resolve_unchanged_on_1_5_25(self, agy_1_5_25, monkeypatch):
         from modules.config.cli_config import TASK_MODEL_DEFAULTS
         for task, default in TASK_MODEL_DEFAULTS.items():
             monkeypatch.delenv(f"CLI_MODEL_{task.upper()}", raising=False)
@@ -436,16 +433,16 @@ class TestResolveTaskModel:
 class TestCollaborationDefaults:
 
     @pytest.mark.asyncio
-    async def test_shipped_defaults_exist_in_1_5_3_roster(self):
+    async def test_shipped_defaults_exist_in_1_5_25_roster(self):
         from modules.core.mcp_collaboration_engine import DEFAULT_MODELS, SYNTHESIS_MODEL
-        listed = {r["slug"] for r in ROSTER_1_5_3}
+        listed = {r["slug"] for r in ROSTER_1_5_25}
         shipped = {m for v in DEFAULT_MODELS.values() for m in v.split(",")} | {SYNTHESIS_MODEL}
         assert shipped <= listed, shipped - listed
 
     @pytest.mark.asyncio
-    async def test_vanished_default_dropped_and_reported(self, agy_1_5_3, monkeypatch):
+    async def test_vanished_default_dropped_and_reported(self, agy_1_5_25, monkeypatch):
         import modules.core.mcp_collaboration_engine as eng
-        monkeypatch.setitem(eng.DEFAULT_MODELS, "validation", "gemini-3.1-pro-high,gemini-3.8-flash-medium")
+        monkeypatch.setitem(eng.DEFAULT_MODELS, "validation", "gemini-3.1-pro-high,gemini-4-hydrogen-medium")
         used = []
 
         async def _fake_execute_model(model, prompt):
@@ -457,10 +454,10 @@ class TestCollaborationDefaults:
         assert out["status"] == "success"
         assert "gemini-3.1-pro-high" in out["warning"]
         # The dropped model runs as agy's default; the other one is untouched.
-        assert used[:2] == ["", "gemini-3.8-flash-medium"]
+        assert used[:2] == ["", "gemini-4-hydrogen-medium"]
 
     @pytest.mark.asyncio
-    async def test_caller_models_are_not_filtered(self, agy_1_5_3, monkeypatch):
+    async def test_caller_models_are_not_filtered(self, agy_1_5_25, monkeypatch):
         import modules.core.mcp_collaboration_engine as eng
         used = []
 
@@ -475,7 +472,7 @@ class TestCollaborationDefaults:
         assert used[0] == "gemini-3.1-pro-high"
 
     @pytest.mark.asyncio
-    async def test_vanished_synthesis_model_is_reported(self, agy_1_5_3, monkeypatch):
+    async def test_vanished_synthesis_model_is_reported(self, agy_1_5_25, monkeypatch):
         # The synthesis steps run on SYNTHESIS_MODEL even when the caller
         # passes models, so its warning must reach the response too.
         import modules.core.mcp_collaboration_engine as eng
@@ -488,12 +485,12 @@ class TestCollaborationDefaults:
 
         monkeypatch.setattr(eng, "_execute_model", _fake_execute_model)
         out = json.loads(await eng.execute_collaboration(
-            "validation", "some content", models="gemini-3.8-flash-medium"))
+            "validation", "some content", models="gemini-4-hydrogen-medium"))
         assert "gemini-3.1-pro-low" in out["warning"]
         assert used[-1] is None  # synthesis ran as agy's default
 
     @pytest.mark.asyncio
-    async def test_shared_stage_and_synthesis_default_warns_once(self, agy_1_5_3, monkeypatch):
+    async def test_shared_stage_and_synthesis_default_warns_once(self, agy_1_5_25, monkeypatch):
         import modules.core.mcp_collaboration_engine as eng
         monkeypatch.setattr(eng, "SYNTHESIS_MODEL", "gemini-3.1-pro-high")
         monkeypatch.setitem(eng.DEFAULT_MODELS, "validation", "gemini-3.1-pro-high")

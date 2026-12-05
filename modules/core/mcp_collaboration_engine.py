@@ -28,19 +28,22 @@ logger = logging.getLogger(__name__)
 
 # Stable model slugs (agy >= 1.1.5). The short names these replaced
 # ("flash", "pro", "claude") were dropped in agy 1.1.4 and now hard-fail, which
-# meant every default collaboration run errored out. The same happened again
-# when agy 1.5.3 dropped gemini-3.1-pro-high; its High-tier role is now taken by
-# gemini-3.8-flash-high, and a default that disappears from `agy models` is now
-# dropped at run time with a warning (see execute_collaboration).
+# meant every default collaboration run errored out. The same happened when
+# agy 1.5.3 dropped gemini-3.1-pro-high, and again by 1.5.25, which left only
+# Gemini 4 Hydrogen in the roster (Flash and Claude gone). With a single model
+# family, the participants differ by effort tier only; debate went from three
+# participants to two, since a third tier of the same model adds little but
+# cost. A default that disappears from `agy models` is dropped at run time
+# with a warning (see execute_collaboration).
 DEFAULT_MODELS = {
-    "sequential": "gemini-3.8-flash-medium,gemini-3.8-flash-high",
-    "debate": "gemini-3.8-flash-high,gemini-3.8-flash-medium,claude-sonnet-4-6",
-    "validation": "gemini-3.8-flash-high,gemini-3.8-flash-medium",
+    "sequential": "gemini-4-hydrogen-medium,gemini-4-hydrogen-high",
+    "debate": "gemini-4-hydrogen-high,gemini-4-hydrogen-medium",
+    "validation": "gemini-4-hydrogen-high,gemini-4-hydrogen-medium",
 }
 
 # Model used for the cheap aggregation steps (pipeline summary, debate
 # synthesis, consensus building) rather than the per-stage reasoning.
-SYNTHESIS_MODEL = "gemini-3.8-flash-medium"
+SYNTHESIS_MODEL = "gemini-4-hydrogen-medium"
 
 
 async def execute_collaboration(
@@ -72,7 +75,7 @@ async def execute_collaboration(
         collaboration_mode: Mode (sequential, debate, validation)
         content: Content to analyze
         models: Comma-separated model list of slugs or display names
-                (e.g., "gemini-3.8-flash-high,claude-sonnet-4-6" for debate)
+                (e.g., "gemini-4-hydrogen-high,gemini-4-hydrogen-medium" for debate)
         context: Additional context
         Other mode-specific parameters
 
