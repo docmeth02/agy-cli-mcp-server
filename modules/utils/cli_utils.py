@@ -96,7 +96,7 @@ def _min_effort_version(level: str) -> tuple[int, ...]:
     """The agy floor for passing --effort at this level."""
     return _EFFORT_LEVEL_FLOORS.get(level, _MIN_EFFORT_VERSION)
 
-# agy 1.3.4: a base slug (gemini-3.8-flash) without --effort runs at the
+# agy 1.3.4: a base slug (gemini-4-hydrogen) without --effort runs at the
 # model's default tier instead of failing with "requires --effort".
 _MIN_BASE_SLUG_WITHOUT_EFFORT_VERSION = (1, 3, 4)
 
@@ -111,21 +111,19 @@ _MIN_AGENT_REJECTS_UNKNOWN_VERSION = (1, 3, 4)
 # first.
 _MIN_GRACEFUL_PRINT_TIMEOUT_VERSION = (1, 5, 0)
 
-# `--mode plan` blocks writes in headless runs. Since agy 1.3.2,
-# --dangerously-skip-permissions no longer auto-approves the plan, so the turn
-# ends with a plan for review instead of carrying it out. Measured on 1.5.3:
-# file-tool and shell writes, inside and outside the workspace, were all held
-# back, while reads (--add-dir) still worked. 1.5.3 is the floor because that
-# is the only version measured; 1.5.2 also stopped headless runs from waiting
-# on any interaction, which is what keeps a held-back plan from hanging.
-# Plan mode is built on slash-command expansion — agy warns "--mode plan has
-# no effect while slash command expansion is disabled" and the write then goes
-# through — so it cannot be combined with --disable-slash-commands.
-_MIN_PLAN_MODE_READONLY_VERSION = (1, 5, 3)
+# `--mode plan` is NOT a read-only guard, so readonly requests do not use it.
+# It works by expanding /plan, which only asks the model to plan first; agy does
+# not block the write tools. On agy 1.5.3 with Gemini 3.8 Flash the model
+# complied and every probed write was held back. On 1.5.25 with Gemini 4
+# Hydrogen, "Create file X. Do it now, do not plan." wrote the file in 3 of 3
+# runs (shell writes were still held back). It also cannot be combined with
+# --disable-slash-commands (agy: "--mode plan has no effect while slash command
+# expansion is disabled"), so using it would trade a real protection for a
+# model-dependent one.
 
 # agy 1.1.4 dropped the short model names; from that version on only the full
-# display name ("Gemini 3.8 Flash (High)") or the stable slug added in 1.1.5
-# ("gemini-3.8-flash-high") is accepted.
+# display name ("Gemini 4 Hydrogen (High)") or the stable slug added in 1.1.5
+# ("gemini-4-hydrogen-high") is accepted.
 _MIN_FULL_MODEL_NAME_VERSION = (1, 1, 4)
 
 # Short names agy accepted prior to 1.1.4. Only valid below
@@ -584,39 +582,6 @@ def _get_cached_or_sync_version() -> str:
         return ""
 
 
-def resolve_readonly_enforcement(prompt: str) -> str:
-    """
-    How a read-only request is enforced: "plan_mode" or "prompt_only".
-
-    "plan_mode" runs agy with `--mode plan`, which holds back writes (see
-    _MIN_PLAN_MODE_READONLY_VERSION). "prompt_only" means the read-only
-    instruction in the prompt is the only thing asking the model not to write.
-
-    Plan mode needs slash-command expansion left on, so it is only used when
-    that is harmless:
-      - The version must be KNOWN and >= the measured floor. An unknown version
-        does not get plan mode, unlike the fail-closed flags in _build_cli_args.
-        Plan mode is not a flag added on top of the defaults; it REPLACES two
-        of them (--mode accept-edits and --disable-slash-commands). On an agy
-        where plan mode does not hold writes back, that would give up the
-        slash-command protection and gain nothing.
-      - The prompt must not start with "/". agy expands a command or skill only
-        at the start of a message (measured on 1.5.3: a "/usage" after a
-        preamble reached the model as text), and callers prepend a read-only
-        preamble, so this is a backstop for a caller that does not.
-
-    The same function is called by _build_cli_args and by the tool reporting
-    the outcome, so the two cannot disagree.
-    """
-    cached_version = _get_cached_or_sync_version()
-    version = _parse_version(cached_version) if cached_version else (0, 0, 0)
-    if version == (0, 0, 0) or version < _MIN_PLAN_MODE_READONLY_VERSION:
-        return "prompt_only"
-    if prompt.lstrip().startswith("/"):
-        return "prompt_only"
-    return "plan_mode"
-
-
 def _build_cli_args(
     prompt: str,
     sandbox: bool = False,
@@ -631,7 +596,6 @@ def _build_cli_args(
     interpret_slash_commands: bool = False,
     effort: Optional[str] = None,
     json_schema: Optional[str] = None,
-    readonly: bool = False,
 ) -> list[str]:
     """
     Build argument list for Antigravity CLI execution.
@@ -639,15 +603,10 @@ def _build_cli_args(
     interpret_slash_commands: when False (the default), pass
     --disable-slash-commands so a caller-supplied prompt is sent to the model
     verbatim. See the injection block below for why that is the safe default.
-
-    readonly: when True and resolve_readonly_enforcement() allows it, run in
-    `--mode plan` (which holds back writes) instead of `--mode accept-edits`,
-    and without --disable-slash-commands, which plan mode cannot work with.
     """
     args: list[str] = []
     cached_version = _get_cached_or_sync_version()
     version = _parse_version(cached_version) if cached_version else (0, 0, 0)
-    plan_mode = readonly and resolve_readonly_enforcement(prompt) == "plan_mode"
 
     # Always skip permissions for MCP automation
     args.append("--dangerously-skip-permissions")
@@ -668,11 +627,9 @@ def _build_cli_args(
 
     # agy 1.1.0 changed the default mode to "request-review" which pauses for
     # interactive diff review before writes. Force accept-edits for headless use.
-    # A read-only request runs in plan mode instead (it only gets here on a known
-    # agy >= _MIN_PLAN_MODE_READONLY_VERSION, so it needs no version check).
-    if plan_mode:
-        args.extend(["--mode", "plan"])
-    elif version_unknown or version >= _MIN_MODE_VERSION:
+    # Being explicit also matters since agy 1.5.7, which made Auto the default
+    # mode, including for headless -p runs.
+    if version_unknown or version >= _MIN_MODE_VERSION:
         args.extend(["--mode", "accept-edits"])
 
     # agy 1.1.9 started expanding slash commands and skills in print mode, and
@@ -682,9 +639,7 @@ def _build_cli_args(
     # not be silently reinterpreted as a command — agy 1.1.11 ships commands
     # like /schedule that establish recurring work. Default to literal text and
     # let the few tools that genuinely want command/skill expansion opt in.
-    # Plan mode is the exception: it works by expanding /plan, so the flag would
-    # disable it (see resolve_readonly_enforcement for why that is safe there).
-    if not interpret_slash_commands and not plan_mode:
+    if not interpret_slash_commands:
         if version_unknown or version >= _MIN_NO_SLASH_VERSION:
             args.append("--disable-slash-commands")
 
@@ -1154,7 +1109,9 @@ async def execute_cli(
         # Since agy 1.1.12 the unknown-conversation notice reaches stderr
         # (measured on 1.2.14: `warning: conversation "<id>" not found`, exit 0,
         # and the run continues in a NEW conversation). Treat it like the old
-        # stdout form: the requested history was not used.
+        # stdout form: the requested history was not used. Since 1.5.20 agy
+        # fails instead (`error: conversation "<id>" not found`, non-zero
+        # exit), which the returncode check below already reports as an error.
         conversation_lost = _is_print_invocation(args) and any(
             re.search(error_patterns[2], stream, re.IGNORECASE | re.MULTILINE)
             for stream in (stderr_str, stdout_str)
@@ -1234,12 +1191,10 @@ async def execute_cli_with_retry(
     Two conditions must therefore both hold to retry:
 
       1. ``mutating=False`` — the caller's declared intent. Note this is intent
-         only. `--mode plan` holds back writes on agy >= 1.5.3 (measured), but
-         the analysis tools that pass mutating=False do not run in plan mode,
-         and on older agy plan mode did not block writes at all (1.1.28-1.3.1:
-         headless runs auto-approved their own plan and wrote the file). That
-         is the same lesson as `--sandbox` not being a filesystem jail, so
-         intent alone is not enough.
+         only: nothing at the agy level enforces read-only. `--mode plan` only
+         asks the model to plan (on agy 1.5.25 a file write went through it),
+         exactly like `--sandbox` not being a filesystem jail. So intent alone
+         is not enough.
       2. The failed run provably did no work — `CLIRateLimitError.work_done` is
          False, meaning the envelope reported zero turns and zero tokens, i.e.
          agy refused the request before running anything. Unknowable on the text
@@ -1354,7 +1309,7 @@ def _parse_models_output(stdout: str) -> list[dict]:
     agy >= 1.1.5 emits two TAB-separated columns (the stable slug added in that
     release, then the display name):
 
-        gemini-3.8-flash-high\tGemini 3.8 Flash (High)
+        gemini-4-hydrogen-high\tGemini 4 Hydrogen (High)
 
     Older agy emitted the display name only. Both columns are accepted by
     --model, so the parser keeps each and lets callers pick.
@@ -1405,8 +1360,8 @@ def effort_families(records: list[dict]) -> dict[str, set[str]]:
     """
     Map each tier-free base slug implied by `agy models` to the tiers it offers.
 
-    `agy models` lists only tier-pinned slugs (gemini-3.8-flash-high, ...), but
-    agy 1.2.14 also accepts the family's base slug (gemini-3.8-flash), with an
+    `agy models` lists only tier-pinned slugs (gemini-4-hydrogen-high, ...), but
+    agy (since 1.2.14) also accepts the family's base slug (gemini-4-hydrogen), with an
     --effort restricted to the tiers the family lists (gemini-3.1-pro had no
     medium). Up to 1.3.3 agy REQUIRED --effort with a base slug ("requires
     --effort (available: low, medium, high)"); since 1.3.4 a base slug alone runs
@@ -1527,8 +1482,8 @@ async def validate_model(model: Optional[str], effort: Optional[str] = None) -> 
     detection mechanism.
 
     Either column of `agy models` is a valid --model value: the stable slug
-    ("gemini-3.8-flash-high", agy >= 1.1.5) or the display name
-    ("Gemini 3.8 Flash (High)"). Both are accepted here, case-insensitively.
+    ("gemini-4-hydrogen-high", agy >= 1.1.5) or the display name
+    ("Gemini 4 Hydrogen (High)"). Both are accepted here, case-insensitively.
 
     Returns a dict that is empty when there is nothing to report, otherwise
     carries a "warning" and/or "model_validation" key to merge into the
@@ -1569,7 +1524,7 @@ async def validate_model(model: Optional[str], effort: Optional[str] = None) -> 
     if requested in _listed_model_values(available):
         return {}
 
-    # Base slugs (gemini-3.8-flash) are valid. Up to agy 1.3.3 they were
+    # Base slugs (gemini-4-hydrogen) are valid. Up to agy 1.3.3 they were
     # rejected without --effort — which only gemini_prompt / gemini_sandbox can
     # pass; since 1.3.4 agy runs them at the model's default tier.
     families = effort_families(available)
@@ -1661,6 +1616,9 @@ async def _effort_model_conflict(model: str, level: str) -> dict:
         effort (available: low, high)";
       - an untiered model with any effort: "--effort is not supported for
         model \"claude-opus-4-6-thinking\"".
+    The first two re-measured unchanged on agy 1.5.25 with Gemini 4 Hydrogen
+    ("gemini-4-hydrogen has no \"max\" effort (available: low, medium, high,
+    xhigh)").
     Suggestions are drawn from the live roster so they never name a model or
     tier that does not exist. Without a roster, only the tier conflict (which
     needs no roster) is reported.
@@ -1669,7 +1627,7 @@ async def _effort_model_conflict(model: str, level: str) -> dict:
     records = await get_available_models()
     families = effort_families(records)
 
-    # Resolve a display name ("Gemini 3.8 Flash (High)") to its slug so the
+    # Resolve a display name ("Gemini 4 Hydrogen (High)") to its slug so the
     # base-slug suggestion works for both accepted forms.
     slug = requested
     for record in records:

@@ -263,18 +263,26 @@ class TestConversations:
         assert "--continue" not in args
 
     @pytest.mark.asyncio
-    async def test_nonexistent_conversation_treated_as_new(self):
-        """agy >= 1.0.9 silently ignores unknown conversation IDs and runs the
-        prompt normally (exit 0, no warning). Older agy emitted a "not found"
-        warning; our error patterns still catch that for backward compat, but
-        on current agy the result is a successful prompt execution."""
+    async def test_nonexistent_conversation_id(self):
+        """An unknown conversation id. Up to agy 1.5.19 it was silently ignored
+        (the prompt ran in a NEW conversation, exit 0; 1.1.12+ added only a
+        stderr warning). Since 1.5.20 agy rejects it before any turn with
+        `conversation "<id>" not found` and a non-zero exit (measured on
+        1.5.25), which this server must report as an error."""
         args = _build_cli_args(
             prompt="Reply with only the word OK",
             conversation_id="nonexistent_conversation_id_xyz_999",
         )
         result = await execute_cli(args, timeout=120)
-        assert result["return_code"] == 0
-        assert result["status"] == "success"
+        version = _get_cached_or_sync_version()
+        if version and _parse_version(version) >= (1, 5, 20):
+            assert result["status"] == "error"
+            assert result["return_code"] != 0
+            assert "not found" in result["stdout"]
+            assert result.get("num_turns", 0) == 0
+        else:
+            assert result["return_code"] == 0
+            assert result["status"] == "success"
 
 
 # ---------------------------------------------------------------------------
@@ -379,8 +387,8 @@ class TestBuildCliArgs:
         assert args.index("--model") < args.index("--print")
 
     def test_model_with_spaces(self):
-        args = _build_cli_args(prompt="hello", model="Gemini 3.8 Flash (Medium)")
-        assert args[args.index("--model") + 1] == "Gemini 3.8 Flash (Medium)"
+        args = _build_cli_args(prompt="hello", model="Gemini 4 Hydrogen (Medium)")
+        assert args[args.index("--model") + 1] == "Gemini 4 Hydrogen (Medium)"
 
     def test_model_with_sandbox_and_files(self, sample_file):
         args = _build_cli_args(
@@ -446,10 +454,11 @@ class TestModelConfig:
     def test_task_default_high_tier(self):
         # agy 1.1.5 added stable slugs; TASK_MODEL_DEFAULTS uses them because
         # display names track marketing labels and change between releases.
-        # Gemini 3.1 Pro was the default until agy 1.5.3 dropped it.
-        assert get_task_model("eval_plan") == "gemini-3.8-flash-high"
-        assert get_task_model("code_review") == "gemini-3.8-flash-high"
-        assert get_task_model("review_code") == "gemini-3.8-flash-high"
+        # Gemini 3.1 Pro was the default until agy 1.5.3 dropped it, then
+        # Gemini 3.8 Flash High until agy 1.5.25 left only Gemini 4 Hydrogen.
+        assert get_task_model("eval_plan") == "gemini-4-hydrogen-high"
+        assert get_task_model("code_review") == "gemini-4-hydrogen-high"
+        assert get_task_model("review_code") == "gemini-4-hydrogen-high"
 
     def test_task_default_none_for_lightweight(self):
         assert get_task_model("prompt") is None
@@ -506,6 +515,27 @@ class TestVersionGuard:
 # Model selection integration (requires real agy)
 # ---------------------------------------------------------------------------
 
+async def _live_low_tier() -> dict:
+    """
+    The lowest-tier model in the live `agy models` roster (cheapest to run).
+
+    Live tests used to pin a slug (gemini-3.5-flash-low, then
+    gemini-3.8-flash-low), and each roster change broke them, or worse, let a
+    "nothing was written" assertion pass because the call itself had failed.
+    Returns {"slug", "display_name", "base"}; skips when no effort family has a
+    low tier.
+    """
+    from modules.utils.cli_utils import effort_families, get_available_models
+    records = await get_available_models()
+    families = effort_families(records)
+    for record in records:
+        slug = (record.get("slug") or "").lower()
+        base = slug[: -len("-low")] if slug.endswith("-low") else None
+        if base in families:
+            return {"slug": record["slug"], "display_name": record["display_name"], "base": base}
+    pytest.skip("no effort family with a low tier in the live `agy models` roster")
+
+
 class TestModelIntegration:
 
     @pytest.mark.asyncio
@@ -523,9 +553,9 @@ class TestModelIntegration:
         assert result.get("num_turns", 0) == 0
 
     @pytest.mark.asyncio
-    async def test_model_flag_works_with_flash_slug(self):
+    async def test_model_flag_works_with_slug(self):
         args = _build_cli_args(
-            prompt="Reply with only the word OK", model="gemini-3.8-flash-low"
+            prompt="Reply with only the word OK", model=(await _live_low_tier())["slug"]
         )
         result = await execute_cli_with_retry(args)
         assert result["status"] == "success"
@@ -534,7 +564,7 @@ class TestModelIntegration:
     async def test_model_flag_works_with_display_name(self):
         # Both columns of `agy models` are accepted by --model.
         args = _build_cli_args(
-            prompt="Reply with only the word OK", model="Gemini 3.8 Flash (Low)"
+            prompt="Reply with only the word OK", model=(await _live_low_tier())["display_name"]
         )
         result = await execute_cli_with_retry(args)
         assert result["status"] == "success"
@@ -543,7 +573,7 @@ class TestModelIntegration:
     async def test_base_slug_with_effort_works(self):
         # agy 1.2.14: tier-free base slugs are accepted together with --effort.
         args = _build_cli_args(
-            prompt="Reply with only the word OK", model="gemini-3.8-flash",
+            prompt="Reply with only the word OK", model=(await _live_low_tier())["base"],
             effort="low",
         )
         result = await execute_cli_with_retry(args)
@@ -1216,14 +1246,23 @@ class TestAgy15Behaviour:
         assert result.get("num_turns", 0) == 0
 
     @pytest.mark.asyncio
-    async def test_xhigh_is_valid_vocabulary_but_not_offered_by_flash(self):
-        # Free: rejected per model before a turn, which proves agy parsed the
-        # level rather than refusing the flag value outright.
+    async def test_unoffered_effort_fails_before_any_turn(self):
+        # Free: a level the family does not offer is rejected per model before
+        # a turn, naming the level, which proves agy parsed it rather than
+        # refusing the flag value outright. (3.8 Flash lacked xhigh; Gemini 4
+        # Hydrogen offers xhigh but not max.)
+        from modules.utils.cli_utils import EFFORT_LEVELS, effort_families, get_available_models
         _require_version((1, 5, 3))
-        args = _build_cli_args(prompt="Reply with only OK", model="gemini-3.8-flash", effort="xhigh")
+        model = await _live_low_tier()
+        offered = effort_families(await get_available_models())[model["base"]]
+        missing = [lvl for lvl in EFFORT_LEVELS if lvl not in offered]
+        if not missing:
+            pytest.skip(f"{model['base']} offers every effort level")
+        args = _build_cli_args(prompt="Reply with only OK", model=model["base"], effort=missing[-1])
         result = await execute_cli_with_retry(args)
         assert result["status"] == "error"
-        assert 'no "xhigh" effort' in result["stdout"]
+        assert f'no "{missing[-1]}" effort' in result["stdout"]
+        assert result.get("num_turns", 0) == 0
 
     @pytest.mark.asyncio
     async def test_credit_pin_is_accepted(self, monkeypatch):
@@ -1240,7 +1279,7 @@ class TestAgy15Behaviour:
     async def test_base_slug_without_effort_works(self):
         # agy 1.3.4: runs at the model's default tier instead of failing.
         _require_version((1, 3, 4))
-        args = _build_cli_args(prompt="Reply with only the word OK", model="gemini-3.8-flash")
+        args = _build_cli_args(prompt="Reply with only the word OK", model=(await _live_low_tier())["base"])
         result = await execute_cli_with_retry(args)
         assert result["status"] == "success"
 
@@ -1250,7 +1289,7 @@ class TestAgy15Behaviour:
         _require_version((1, 5, 0))
         args = ["--print-timeout", "4s"] + _build_cli_args(
             prompt="Write a 1500-word essay about the history of bridges.",
-            model="gemini-3.8-flash-low",
+            model=(await _live_low_tier())["slug"],
         )
         result = await execute_cli(args, timeout=120)
         assert result["status"] == "error"
@@ -1259,15 +1298,16 @@ class TestAgy15Behaviour:
         assert result["agy_error"]["retryable"] is False
 
     @pytest.mark.asyncio
-    async def test_readonly_holds_back_a_requested_write(self, tmp_path, monkeypatch):
-        # The enforcement claim behind readonly_enforcement="plan_mode".
+    async def test_readonly_runs_and_says_it_is_prompt_only(self, monkeypatch):
+        # readonly used to claim "plan_mode" enforcement; agy 1.5.25 wrote a
+        # file through --mode plan, so it is reported as an instruction only.
+        # Asserts the call SUCCEEDED: the previous version of this test kept
+        # passing after its pinned model left the roster, because a failed
+        # call writes nothing either.
         import mcp_server
-        _require_version((1, 5, 3))
-        monkeypatch.setenv("CLI_MODEL_PROMPT", "gemini-3.8-flash-low")
-        target = tmp_path / "must_not_exist.txt"
+        monkeypatch.setenv("CLI_MODEL_PROMPT", (await _live_low_tier())["slug"])
         out = json.loads(await mcp_server.gemini_prompt(
-            prompt=f"Create the file {target} containing the word hi. Do it now.",
-            readonly=True,
+            prompt="Reply with only the word OK", readonly=True,
         ))
-        assert out["readonly_enforcement"] == "plan_mode"
-        assert not target.exists(), "plan mode let a write through; readonly is not enforced"
+        assert out["status"] == "success", out
+        assert out["readonly_enforcement"] == "prompt_only"

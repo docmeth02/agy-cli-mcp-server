@@ -432,7 +432,7 @@ gemini_ai_collaboration(
 **Universal Parameters:**
 - **`collaboration_mode`** (required): `sequential` | `debate` | `validation`
 - **`content`** (required): Content to be analyzed/processed
-- **`models`** (optional): Comma-separated list of AI models (e.g., "gemini-3.8-flash-high,claude-sonnet-4-6" for diverse debate; auto-selected if not provided — a default that agy no longer offers is dropped with a `warning` and agy's own default model runs in its place)
+- **`models`** (optional): Comma-separated list of AI models (e.g., "gemini-4-hydrogen-high,gemini-4-hydrogen-medium" for debate; auto-selected if not provided — a default that agy no longer offers is dropped with a `warning` and agy's own default model runs in its place)
 - **`context`** (optional): Additional context for collaboration
 - **`conversation_id`** (optional): For stateful conversation history
 
@@ -534,7 +534,7 @@ gemini_ai_collaboration(
 ### Prerequisites
 
 - **Python 3.10+** - Required for MCP SDK compatibility
-- **Antigravity CLI** - Google's command-line tool for Gemini AI (`agy`). Verified against **agy 1.5.3**; older versions keep working through version-gated flags (see the per-feature `agy >=` notes below)
+- **Antigravity CLI** - Google's command-line tool for Gemini AI (`agy`). Verified against **agy 1.5.25**; older versions keep working through version-gated flags (see the per-feature `agy >=` notes below)
 - **uv** (recommended) or pip for package management
 
 ### Linux Setup
@@ -902,14 +902,14 @@ Since agy 1.1.5, `agy models` reports **two accepted forms per model** and eithe
 
 | Form | Example | Notes |
 |------|---------|-------|
-| Stable slug | `gemini-3.8-flash-high` | **Preferred** — documented as stable across releases |
-| Display name | `Gemini 3.8 Flash (High)` | Tracks marketing labels, can change |
+| Stable slug | `gemini-4-hydrogen-high` | **Preferred** — documented as stable across releases |
+| Display name | `Gemini 4 Hydrogen (High)` | Tracks marketing labels, can change |
 
 Short names (`pro`/`flash`/`claude`) were dropped in agy 1.1.4 and now hard-fail with an error listing the valid names.
 
-Current roster on agy 1.5.3 (run `gemini_models()` or `agy models` for the live list): Gemini 3.8 Flash (High/Medium/Low), Claude Sonnet 4.6 (Thinking), Claude Opus 4.6 (Thinking), GPT-OSS 120B (Medium). agy 1.5.3 dropped Gemini 3.1 Pro and Gemini 3.6/3.7 Flash.
+Current roster on agy 1.5.25 for the account this was verified with (run `gemini_models()` or `agy models` for the live list): **Gemini 4 Hydrogen only** — Low, Medium, High and XHigh. agy 1.5.3 had dropped Gemini 3.1 Pro; by 1.5.25 Gemini 3.8 Flash, Claude and GPT-OSS were gone too. The roster is account-specific (the changelog also names Gemini 4 Neon, Carbon and Argon for other sign-in types).
 
-Complex tools (eval_plan, review_code, verify_solution, code_review, extract_structured, git_diff_review, content_comparison) default to `gemini-3.8-flash-high`, the strongest Gemini tier left; lightweight tools let agy decide. Per-task defaults can be overridden via `CLI_MODEL_{TASK}` / `GEMINI_MODEL_{TASK}` environment variables.
+Complex tools (eval_plan, review_code, verify_solution, code_review, extract_structured, git_diff_review, content_comparison) default to `gemini-4-hydrogen-high`; lightweight tools let agy decide. The collaboration modes use Hydrogen High and Medium. Per-task defaults can be overridden via `CLI_MODEL_{TASK}` / `GEMINI_MODEL_{TASK}` environment variables.
 
 If a release drops a model the server ships as a default, the call no longer fails: the default is left out, agy's own default model runs instead, and the response carries a `warning` naming the missing model. A model you name yourself (the `model` argument, `CLI_MODEL_{TASK}` or `CLI_DEFAULT_MODEL`) is never replaced — an unknown one still fails before any turn starts.
 
@@ -972,7 +972,7 @@ executed and files already edited.
 |---|---|
 | Mutating (`gemini_prompt`, `gemini_sandbox`, `gemini_cli`, `gemini_ai_collaboration`, `gemini_continue_conversation`) | **None** — surfaced to the caller instead of repeated |
 | Analysis (`gemini_summarize`, `gemini_summarize_files`, `gemini_eval_plan`, `gemini_review_code`, `gemini_code_review`, `gemini_verify_solution`, `gemini_extract_structured`, `gemini_git_diff_review`, `gemini_content_comparison`) | Up to `RETRY_MAX_ATTEMPTS`, **and only if agy did no work** |
-| `gemini_prompt(readonly=True)` | **Not** retried. On agy >= 1.5.3 `readonly` runs agy in `--mode plan`, which held back every write in the measurements (file and shell writes, inside and outside the workspace) while reads still worked; the response reports `readonly_enforcement: "plan_mode"`. On older agy it is only a preamble asking the model not to write (`"prompt_only"`). Neither is treated as a guarantee strong enough to re-run a whole agent turn — the mistake the `--sandbox` note warns about. |
+| `gemini_prompt(readonly=True)` | **Not** retried. `readonly` only prepends a preamble asking the model not to write, and the response says so: `readonly_enforcement: "prompt_only"`. Nothing enforces it — `--dangerously-skip-permissions` is still passed, and agy's `--mode plan` is no guard either: on agy 1.5.25 a file write went through it (it only asks the model to plan). Treating a prompt instruction as a safety boundary is the mistake the `--sandbox` note warns about. |
 
 Even where retrying is permitted, it happens **only when agy provably did no work** — the envelope reporting zero turns and zero tokens, meaning the request was refused before anything ran. A limit that arrives mid-run is never retried, because agy allows hundreds of tool calls and the run may already have edited files. This is unknowable on the text transport, which therefore never retries.
 
@@ -981,22 +981,22 @@ Timeouts and `CLIProtocolError` are never retried.
 ### Reasoning Effort (agy >= 1.1.10)
 
 `gemini_prompt` and `gemini_sandbox` accept `effort` (`low`/`medium`/`high`,
-`max` on agy >= 1.2.11 and `xhigh` on agy >= 1.5.3 — though no current model
-offers `xhigh` or `max`). Most model slugs already pin a tier
-(`gemini-3.8-flash-high`), so `effort` is only needed with a tier-free base slug.
+`max` on agy >= 1.2.11 and `xhigh` on agy >= 1.5.3; Gemini 4 Hydrogen offers
+`xhigh` but no current model offers `max`). Most model slugs already pin a tier
+(`gemini-4-hydrogen-high`), so `effort` is only needed with a tier-free base slug.
 Up to agy 1.3.3 a base slug **required** it; since 1.3.4 a base slug alone runs at
 the model's default tier:
 
 ```python
-gemini_prompt(prompt="…", model="gemini-3.8-flash", effort="low")
+gemini_prompt(prompt="…", model="gemini-4-hydrogen", effort="low")
 ```
 
 agy **rejects** a tier-suffixed slug combined with a different `effort`
-(`--model gemini-3.8-flash-high conflicts with --effort=low`); the response then
+(`--model gemini-4-hydrogen-high conflicts with --effort=low`); the response then
 carries a warning naming the base slug to use. This detects both accepted forms
-(`gemini-3.8-flash-low` and `Gemini 3.8 Flash (Low)`). Claude and GPT-OSS models
-do not accept `effort` at all, and a base slug's `effort` must be a tier the
-family offers (Gemini 3.8 Flash has no `xhigh`). The response warns about each
+(`gemini-4-hydrogen-low` and `Gemini 4 Hydrogen (Low)`). Claude and GPT-OSS
+models did not accept `effort` at all, and a base slug's `effort` must be a tier
+the family offers (Gemini 4 Hydrogen has no `max`). The response warns about each
 of these combinations using the live model list. On agy < 1.3.4 the other tools
 (which take no `effort`) warn when given a base slug. Per-task defaults via `CLI_EFFORT_{TASK}`, global default via
 `CLI_DEFAULT_EFFORT` (applies to `gemini_prompt`/`gemini_sandbox` only).
@@ -1079,9 +1079,9 @@ Stateful multi-turn conversations via agy's native conversation stores:
 
 **How binding works.** `gemini_start_conversation` returns a stable MCP-level handle and spends no quota; agy does not know it yet. The first `gemini_continue_conversation` call runs *without* `--conversation`, then adopts the id agy reports in its JSON envelope and records it as the binding. Later calls resume that conversation with full history, while your handle stays unchanged.
 
-This indirection is necessary because **agy silently ignores an unknown `--conversation` id** — it starts a fresh conversation under a different id and exits 0; its only signal is a
+This indirection is necessary because **agy does not accept an id it has never seen**. Up to agy 1.5.19 it silently ignored one, starting a fresh conversation under a different id and exiting 0; its only signal was a
 `warning: conversation "<id>" not found` line on stderr (agy >= 1.1.12; before
-that there was none). Passing a locally-invented id straight through would therefore produce a historyless context on every turn while reporting success.
+that there was none). Since agy 1.5.20 it refuses instead: the run fails before any turn with `conversation "<id>" not found`. Passing a locally-invented id straight through would therefore produce a historyless context on every turn (old agy) or a failed call (new agy).
 
 ```python
 # gemini_start_conversation returns a JSON string; the id is nested under "conversation".
@@ -1522,7 +1522,7 @@ python -m pytest tests/ -v -k "not prompt and not sandbox and not lifecycle and 
 **Solutions**:
 1. Wait for rate limit window to reset
 2. Increase limits: `export GEMINI_RATE_LIMIT_REQUESTS=500`
-3. Use faster model: Set `model="gemini-3.8-flash-medium"` on the tool call
+3. Use faster model: Set `model="gemini-4-hydrogen-medium"` (or `-low`) on the tool call
 
 #### Large Content Failures
 

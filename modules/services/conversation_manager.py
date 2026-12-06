@@ -290,7 +290,8 @@ class ConversationManager:
                 "expiration_hours": expiration_hours,
                 # None until the first turn binds this handle to an agy-side
                 # conversation. An unbound handle is not resumable, because agy
-                # silently ignores an id it has never seen.
+                # does not know the id: up to 1.5.19 it silently ignored it,
+                # and since 1.5.20 it rejects it.
                 "agy_conversation_id": None,
             }
             saved = _save_metadata(metadata)
@@ -327,10 +328,13 @@ class ConversationManager:
         """
         Continue a conversation via agy, binding the handle on its first turn.
 
-        agy silently ignores an unknown ``--conversation`` id: it starts a
-        brand-new conversation under a different id, exits 0, and emits no
-        warning (verified on 1.1.11 in both text and JSON output modes). So the
-        id must be one agy actually knows.
+        The id must be one agy actually knows. Up to agy 1.5.19 an unknown
+        ``--conversation`` id was silently ignored: agy started a brand-new
+        conversation under a different id and exited 0 (verified on 1.1.11;
+        1.1.12+ added only a stderr warning). Since 1.5.20 it fails before any
+        turn (`conversation "<id>" not found`, non-zero exit; measured on
+        1.5.25). Either way, passing only ids whose store exists on disk keeps
+        a turn from losing history or failing.
 
         Resolution order for the agy-side id:
           1. a recorded ``agy_conversation_id`` binding, else

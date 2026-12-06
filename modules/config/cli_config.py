@@ -157,7 +157,7 @@ GEMINI_CONTENT_COMPARISON_LIMIT = int(os.getenv("GEMINI_CONTENT_COMPARISON_LIMIT
 # ============================================================================
 # Short names ("pro", "flash", "claude") were dropped in agy 1.1.4. From 1.1.5
 # on, `agy models` emits two accepted forms per model: a stable slug
-# ("gemini-3.8-flash-high") and a display name ("Gemini 3.8 Flash (High)").
+# ("gemini-4-hydrogen-high") and a display name ("Gemini 4 Hydrogen (High)").
 # Slugs are preferred here because they are explicitly documented as stable
 # across releases, while display names track marketing labels.
 # Empty string = let agy decide.
@@ -178,24 +178,25 @@ ENABLE_FALLBACK = os.getenv(
 ).lower() == "true"
 
 # Per-task default models, as stable slugs (agy >= 1.1.5). Display names such as
-# "Gemini 3.8 Flash (High)" are equally accepted if overridden via env.
+# "Gemini 4 Hydrogen (High)" are equally accepted if overridden via env.
 # Override any task via CLI_MODEL_{TASK} or GEMINI_MODEL_{TASK} env vars.
 #
-# Gemini 3.1 Pro was the heavy-task default until agy 1.5.3 dropped it from the
-# roster (live list: Gemini 3.8 Flash High/Medium/Low, Claude Sonnet/Opus 4.6,
-# GPT-OSS 120B), after which every tool below hard-failed on its default. The
-# High tier of 3.8 Flash is the strongest Gemini model left. A shipped default
-# that disappears again is dropped at run time with a warning rather than
-# failing the call (see resolve_task_model in cli_utils), and
+# The roster keeps changing under these defaults. agy 1.5.3 dropped Gemini 3.1
+# Pro, which every tool below hard-failed on, so they moved to Gemini 3.8 Flash
+# High. By agy 1.5.25 the account's roster was only Gemini 4 Hydrogen
+# (low/medium/high/xhigh): Flash, Claude and GPT-OSS were all gone. High is
+# used rather than xhigh, as the same tier the earlier defaults pinned. A
+# shipped default that disappears is dropped at run time with a warning
+# rather than failing the call (see resolve_task_model in cli_utils), and
 # test_shipped_default_models_exist_in_live_roster pins these against agy.
 TASK_MODEL_DEFAULTS: dict[str, Optional[str]] = {
-    "eval_plan": "gemini-3.8-flash-high",
-    "review_code": "gemini-3.8-flash-high",
-    "verify_solution": "gemini-3.8-flash-high",
-    "code_review": "gemini-3.8-flash-high",
-    "extract_structured": "gemini-3.8-flash-high",
-    "git_diff_review": "gemini-3.8-flash-high",
-    "content_comparison": "gemini-3.8-flash-high",
+    "eval_plan": "gemini-4-hydrogen-high",
+    "review_code": "gemini-4-hydrogen-high",
+    "verify_solution": "gemini-4-hydrogen-high",
+    "code_review": "gemini-4-hydrogen-high",
+    "extract_structured": "gemini-4-hydrogen-high",
+    "git_diff_review": "gemini-4-hydrogen-high",
+    "content_comparison": "gemini-4-hydrogen-high",
     "prompt": None,
     "summarize": None,
     "summarize_files": None,
@@ -206,10 +207,10 @@ TASK_MODEL_DEFAULTS: dict[str, Optional[str]] = {
 
 # Per-task default reasoning effort (agy >= 1.1.10; the flag exists from 1.1.5
 # but was silently ignored in headless runs before 1.1.10). Empty by default: most model
-# slugs already pin an effort tier (gemini-3.8-flash-high), and agy REJECTS a
+# slugs already pin an effort tier (gemini-4-hydrogen-high), and agy REJECTS a
 # tiered slug combined with a different effort. Set CLI_EFFORT_{TASK} to
 # override per tool, or CLI_DEFAULT_EFFORT globally, only when using a base slug
-# (gemini-3.8-flash). Since agy 1.3.4 a base slug without an effort uses the
+# (gemini-4-hydrogen). Since agy 1.3.4 a base slug without an effort uses the
 # model's default tier instead of failing.
 DEFAULT_EFFORT = os.getenv("CLI_DEFAULT_EFFORT", os.getenv("GEMINI_DEFAULT_EFFORT", ""))
 
